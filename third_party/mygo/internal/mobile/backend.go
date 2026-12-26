@@ -58,6 +58,9 @@ type Backend struct {
 	stopped bool
 
 	// Main thread only.
+	// late tells that the event being handled is one the host could not
+	// wait for the answer of (event.late).
+	late    bool
 	windows map[int]*window
 	nextID  int
 	reqs    map[int]func(wire.Reader)
@@ -92,6 +95,22 @@ type Backend struct {
 type event struct {
 	msg  []byte
 	done chan []byte // nil for an event the host does not wait for
+	// late is an event the host waits for the answer of, which it could
+	// not wait for (deliver): it never has the answer.
+	late bool
+}
+
+// lateEvent tells whether an event the UI thread could not wait for the
+// answer of is handled all the same, later: what the user typed, and what
+// the system does to the app. A question is not: no one hears its answer.
+func lateEvent(op uint64) bool {
+	switch op {
+	case wire.EventBackground, wire.EventTerminating, wire.EventSurfaceDestroyed, wire.EventKey,
+		wire.EventTextReplace, wire.EventTextMark, wire.EventTextUnmark, wire.EventTextDelete,
+		wire.EventTextSelect, wire.EventTextCommand:
+		return true
+	}
+	return false
 }
 
 // theHost is the host the glue started Go with.
@@ -110,6 +129,7 @@ func New() *Backend {
 	}
 	if theHost != nil {
 		b.t = newTransport(theHost)
+		b.t.isMain = b.IsMainThread
 	}
 	early.Lock()
 	b.events = early.events
@@ -239,7 +259,9 @@ func (b *Backend) handleAll() bool {
 		b.events = b.events[1:]
 		b.mu.Unlock()
 		noteHang("handle", e.msg, e.done != nil)
+		b.late = e.late
 		reply := b.handle(e.msg)
+		b.late = false
 		noteHang("handled", e.msg, e.done != nil)
 		if e.done != nil {
 			e.done <- reply
@@ -340,6 +362,26 @@ func deliver(msg []byte, onUI bool) []byte {
 		b.events = append(b.events, event{msg: msg})
 		b.mu.Unlock()
 		b.wakeLoop()
+		return nil
+	}
+	if onUI && b.t != nil && b.t.held.Load() > 0 {
+		// The UI thread asks from within a call that Go's main thread waits
+		// for, as UIKit asks where the caret is while it moves the screens
+		// of a stack: the main thread answers nothing before the call
+		// returns, and the call would not return before the answer. Each
+		// would wait for the other for good. So the host has no answer, and
+		// goes by what it knows, and what the user did is handled once the
+		// main thread is free: the host hears of it as of any change.
+		noteHang("unheld", msg, true)
+		reportUnheld(msg)
+		if lateEvent(op) {
+			b.mu.Lock()
+			if !b.stopped {
+				b.events = append(b.events, event{msg: msg, late: true})
+			}
+			b.mu.Unlock()
+			b.wakeLoop()
+		}
 		return nil
 	}
 	done := make(chan []byte, 1)

@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
@@ -34,6 +35,13 @@ type transport struct {
 	// wakes it to run calls meanwhile.
 	waiting int
 	kick    chan struct{}
+
+	// isMain tells whether the caller is Go's main thread, the one that
+	// answers the UI thread's events.
+	isMain func() bool
+	// held counts the calls the UI thread is running that Go's main thread
+	// waits for, nested: it answers no event until they return (deliver).
+	held atomic.Int32
 }
 
 type request struct {
@@ -42,6 +50,8 @@ type request struct {
 	// a native module's main-thread method, or its view.
 	fn    func()
 	reply chan []byte // nil for a call not waited for
+	// main tells that Go's main thread is the one waiting for the reply.
+	main bool
 }
 
 func newTransport(h host) *transport {
@@ -83,6 +93,7 @@ func (t *transport) run(fn func(), wait bool) {
 // one to wait for.
 func (t *transport) send(req request) *[]byte {
 	noteHang("call", req.msg, req.reply != nil)
+	req.main = req.reply != nil && t.isMain != nil && t.isMain()
 	t.mu.Lock()
 	t.pending = append(t.pending, req)
 	post := false
@@ -121,10 +132,16 @@ func (t *transport) drain() {
 		t.mu.Unlock()
 		var b []byte
 		noteHang("run", r.msg, r.reply != nil)
+		if r.main {
+			t.held.Add(1)
+		}
 		if r.fn != nil {
 			r.fn()
 		} else {
 			b = t.h.call(r.msg)
+		}
+		if r.main {
+			t.held.Add(-1)
 		}
 		noteHang("ran", r.msg, r.reply != nil)
 		if r.reply != nil {

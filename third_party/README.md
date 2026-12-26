@@ -78,3 +78,31 @@ it writes the stack of every goroutine, and the last events and calls
 between the two threads, to `mygo-hang-<pid>-<n>.txt` in the app's `tmp` and
 `Documents` folders. The wait itself goes on as before. This is there to
 find the cause, and goes once it is found.
+
+### The third change: the UI thread and Go's main thread no longer wait for each other
+
+Files: `mygo/internal/mobile/transport.go`, `backend.go` and `textinput.go`,
+with `unheld_test.go`.
+
+MyGo's two threads take turns: the UI thread runs the calls Go makes while
+it waits for Go's answer to an event, and Go's main thread answers the
+events. One case was left out. A call Go's main thread *waits for* (as
+`SetStack`, which moves the screens of the system's stack, or `Screen`) is
+run by the UI thread, and UIKit may ask the text input something from
+within it: where the caret is, what the text around it is, or a key the
+user typed meanwhile. That question is an event the UI thread waits for the
+answer of, and the main thread, which alone answers, waits for the call to
+return. Neither goes on: the app freezes, and the system ends it.
+
+`deliver` now sees that the UI thread asks from within such a call
+(`transport.held`), and does not make it wait. A question has no answer,
+and the host goes by its own copy of the text and of the caret, as it does
+when Go is not running. What the user did (text typed, a key, the app
+going to the background) is kept and handled as soon as the main thread is
+free, and the host is told the state after it (`SetTextInput`), as of any
+change the content makes.
+
+`TestEventWithinCallMainWaitsFor` is that case: without the change it never
+ends. The first three times the case happens in an app, it is written to
+`mygo-unheld-<pid>-<n>.txt`, next to the reports of hangs, with the call
+and the event it was.

@@ -193,6 +193,14 @@ func (b *Backend) textEvent(op uint64, r *wire.Reader, w *wire.Writer) {
 		if !wire.EventWaits(op) {
 			return
 		}
+		if b.late {
+			// The host has no answer to read the state from: it is told, as
+			// of a change the content made.
+			if s != nil {
+				s.syncText()
+			}
+			return
+		}
 		var st wire.TextStateReply
 		if s != nil {
 			st = s.snapshot()
