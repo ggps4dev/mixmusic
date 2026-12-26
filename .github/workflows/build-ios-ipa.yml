@@ -102,7 +102,8 @@ jobs:
           fi
           version="$(jq -r .version package.json)"
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "IPA=mixmusic-$version-ios-patched.ipa" >> "$GITHUB_ENV"
+          # The release's name, which tools/altstore asks of the IPA it reads.
+          echo "IPA=mixmusic-$version-ios.ipa" >> "$GITHUB_ENV"
           echo "$version"
       # Without DISCORD_APP_ID, as here, the app has no Discord rows and
       # leaves Discord's SDK out (.github/scripts/discordapp.sh).
@@ -125,7 +126,14 @@ jobs:
           fi
           ls -l ipa
           shasum -a 256 "ipa/$IPA"
+      # A name of its own, apart from the release's IPA of the same version.
+      # The IPA is uploaded even when a check above failed, which the job
+      # still fails on: the build takes a quarter of an hour.
+      - name: The name the patched IPA carries
+        if: ${{ !cancelled() }}
+        run: mv "ipa/$IPA" "ipa/mixmusic-$VERSION-ios-patched.ipa"
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
         with:
           name: mixmusic-ios-patched-${{ matrix.runner }}
           path: ipa/*.ipa
