@@ -4,7 +4,15 @@ import Foundation
 // The audio output of iPhones and iPads: an AVAudioEngine whose player node
 // plays the periods Go writes, of 10 ms, as MyGo's own sound does, in the
 // audio session of music. Write waits on room, a semaphore of as many
-// periods as Open's ahead holds, which each period frees as it ends.
+// periods as Open's ahead holds, and of heldPeriods at least, which each
+// period frees as it ends.
+//
+// The player node must hold more than the engine takes from it at once, or
+// each time the engine plays what there is and then nothing, until Go has
+// written again: the sound stutters. With its screen on, an iPhone takes a
+// few milliseconds at a time, and Open's ahead, of 40 ms, is enough. With
+// its screen locked it may save power by taking 4096 frames at a time, some
+// 90 ms, which the 40 ms never hold (Apple's QA1606): hence heldPeriods.
 //
 // A phone call, or another app's audio, stops the engine: Write then
 // throws interrupted, and the Session pauses the player, and plays again
@@ -20,6 +28,11 @@ final class EngineOutput: Output, @unchecked Sendable {
     private var player: AVAudioPlayerNode?
     private var format: AVAudioFormat?
     private var room: DispatchSemaphore?
+    // heldPeriods is the least the player node holds, in periods of 10 ms:
+    // 250 ms, more than twice what a locked iPhone takes at once, so that
+    // the sound plays on while Go writes the next periods. What plays is
+    // heard that much after it is written, which delay tells.
+    private static let heldPeriods = 25
     private var slots = 2
     private var rate = 48000.0
     // interrupted is set from an interruption's start until Close.
@@ -64,7 +77,7 @@ final class EngineOutput: Output, @unchecked Sendable {
         engine = e
         player = p
         format = f
-        slots = max(2, ahead / period)
+        slots = max(ahead / period, EngineOutput.heldPeriods)
         room = DispatchSemaphore(value: slots)
         self.rate = Double(rate)
         written = 0
