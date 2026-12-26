@@ -1,0 +1,125 @@
+name: Build iOS IPA (patched MyGo)
+
+# Builds MixMusic for iPhone and iPad from the branch it runs on, with the
+# MyGo of third_party/mygo (v1.0.0-beta.15 and the iOS text-input fix of
+# third_party/README.md), as one unsigned IPA, and uploads it as the
+# artifact "mixmusic-ios-patched".
+#
+# The IPA has no signature and no provisioning profile (mygo.config.ts's
+# ios.distribution): iloader, AltStore, SideStore or Sideloadly signs it
+# with the user's own Apple ID as it installs it.
+#
+# Run it by hand (Actions > Build iOS IPA (patched MyGo) > Run workflow,
+# on the branch to build). GitHub lists a workflow there only once its
+# file is on the default branch, so a push to the fix's branch builds too.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version the app carries. Empty keeps package.json's (0.5.16).
+        type: string
+        required: false
+        default: ""
+  push:
+    branches:
+      - fix/ios-text-input-freeze
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: iPhone and iPad (patched MyGo)
+    # Only a Mac with Xcode builds for iOS.
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      VERSION_INPUT: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@v2
+      - name: Bun's and Go's packages
+        run: |
+          bash .github/scripts/retry.sh 45 bun install --frozen-lockfile
+          bash .github/scripts/retry.sh 45 go mod download
+          (cd third_party/mygo && bash ../../.github/scripts/retry.sh 45 go mod download)
+      # The build must use the MyGo of the repository, both ways: go.mod
+      # replaces the module, which the app links, and the mygo command
+      # holds the iOS host (Swift), which it compiles into the app.
+      - name: The patched MyGo is the one the app links
+        run: |
+          set -euo pipefail
+          dir="$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)"
+          echo "github.com/egoist/mygo is $dir"
+          if ! [ "$dir" -ef "$GITHUB_WORKSPACE/third_party/mygo" ]; then
+            echo "::error::go.mod does not replace github.com/egoist/mygo with third_party/mygo"
+            exit 1
+          fi
+      # npm's mygo-cli holds the released command, with the released iOS
+      # host: the build runs the one built here, which mygo-cli runs when
+      # MYGO_CLI_BINARY names it.
+      - name: The mygo command of third_party/mygo
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/mygo-patched/mygo"
+          mkdir -p "$(dirname "$bin")"
+          (cd third_party/mygo && go build -o "$bin" ./cmd/mygo)
+          if ! grep -a -q 'keyboardCalls' "$bin"; then
+            echo "::error::The mygo command built from third_party/mygo does not hold the patched iOS host"
+            exit 1
+          fi
+          echo "MYGO_CLI_BINARY=$bin" >> "$GITHUB_ENV"
+          # What `bun run build` (mygo build) will run.
+          used="$(MYGO_CLI_BINARY="$bin" node --input-type=module -e 'import("mygo-cli").then((m) => console.log(m.binaryPath()))')"
+          echo "mygo-cli runs $used"
+          if [ "$used" != "$bin" ]; then
+            echo "::error::mygo-cli does not run the mygo command of third_party/mygo"
+            exit 1
+          fi
+      # The build takes its version from package.json (mygo.config.ts).
+      - name: The version the app carries
+        run: |
+          set -euo pipefail
+          if [ -n "$VERSION_INPUT" ]; then
+            jq --arg v "$VERSION_INPUT" '.version = $v' package.json > "$RUNNER_TEMP/package.json"
+            mv "$RUNNER_TEMP/package.json" package.json
+          fi
+          version="$(jq -r .version package.json)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "IPA=mixmusic-$version-ios-patched.ipa" >> "$GITHUB_ENV"
+          echo "$version"
+      # Without DISCORD_APP_ID, as here, the app has no Discord rows and
+      # leaves Discord's SDK out (.github/scripts/discordapp.sh).
+      - name: Build
+        run: |
+          set -euo pipefail
+          bash .github/scripts/build.sh ios/arm64
+          mkdir ipa
+          mv "build/ios-arm64/mixmusic-$VERSION.ipa" "ipa/$IPA"
+      # tools/altstore reads the app out of the IPA, and stops at another
+      # version, another identifier or a program that isn't for arm64.
+      - name: What the IPA holds
+        run: |
+          set -euo pipefail
+          go run ./tools/altstore -version "$VERSION" -ipa "ipa/$IPA"
+          unzip -Z1 "ipa/$IPA" | tee files.txt
+          if grep -E '(^|/)(_CodeSignature/|embedded\.mobileprovision$)' files.txt; then
+            echo "::error::The IPA is signed, or holds a provisioning profile"
+            exit 1
+          fi
+          ls -l ipa
+          shasum -a 256 "ipa/$IPA"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mixmusic-ios-patched
+          path: ipa/*.ipa
+          if-no-files-found: error

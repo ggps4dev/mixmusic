@@ -27,3 +27,9 @@ require (
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
+
+// MyGo v1.0.0-beta.15 with the iOS text-input fix of third_party/README.md:
+// the copy in the repository, so that a build needs no other source. The
+// mygo command, which embeds the iOS host, is built from the same folder
+// (.github/workflows/build-ios-ipa.yml).
+replace github.com/egoist/mygo => ./third_party/mygo
