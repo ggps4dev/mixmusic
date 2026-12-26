@@ -3,7 +3,7 @@ name: Build iOS IPA (patched MyGo)
 # Builds MixMusic for iPhone and iPad from the branch it runs on, with the
 # MyGo of third_party/mygo (v1.0.0-beta.15 and the iOS text-input fix of
 # third_party/README.md), as one unsigned IPA, and uploads it as the
-# artifact "mixmusic-ios-patched".
+# artifact "mixmusic-ios-patched-<runner>", once per kind of Mac it runs on.
 #
 # The IPA has no signature and no provisioning profile (mygo.config.ts's
 # ios.distribution): iloader, AltStore, SideStore or Sideloadly signs it
@@ -33,9 +33,16 @@ concurrency:
 
 jobs:
   build:
-    name: iPhone and iPad (patched MyGo)
-    # Only a Mac with Xcode builds for iOS.
-    runs-on: macos-latest
+    name: iPhone and iPad (patched MyGo, ${{ matrix.runner }})
+    # Only a Mac with Xcode builds for iOS. GitHub's arm64 Macs are at times
+    # too few for a job to get one ("The job was not acquired by Runner of
+    # type hosted"): an Intel Mac of the same macOS builds the same IPA, and
+    # the first of the two to get a runner is enough.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
       VERSION_INPUT: ${{ inputs.version }}
@@ -120,6 +127,6 @@ jobs:
           shasum -a 256 "ipa/$IPA"
       - uses: actions/upload-artifact@v7
         with:
-          name: mixmusic-ios-patched
+          name: mixmusic-ios-patched-${{ matrix.runner }}
           path: ipa/*.ipa
           if-no-files-found: error
