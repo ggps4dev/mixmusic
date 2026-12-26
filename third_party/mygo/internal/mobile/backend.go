@@ -238,7 +238,9 @@ func (b *Backend) handleAll() bool {
 		e := b.events[0]
 		b.events = b.events[1:]
 		b.mu.Unlock()
+		noteHang("handle", e.msg, e.done != nil)
 		reply := b.handle(e.msg)
+		noteHang("handled", e.msg, e.done != nil)
 		if e.done != nil {
 			e.done <- reply
 		}
@@ -321,6 +323,11 @@ func deliver(msg []byte, onUI bool) []byte {
 			return nil
 		}
 		early.Unlock()
+	}
+	if onUI {
+		noteHang("event", msg, wire.EventWaits(op))
+	} else {
+		noteHang("event-bg", msg, wire.EventWaits(op))
 	}
 	if op == wire.EventSecretResult {
 		// Answered where it comes, for Secrets work before Run and off

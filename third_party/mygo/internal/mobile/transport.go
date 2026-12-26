@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
 )
@@ -81,6 +82,7 @@ func (t *transport) run(fn func(), wait bool) {
 // send queues req for the UI thread and waits for its reply, if it has
 // one to wait for.
 func (t *transport) send(req request) *[]byte {
+	noteHang("call", req.msg, req.reply != nil)
 	t.mu.Lock()
 	t.pending = append(t.pending, req)
 	post := false
@@ -118,11 +120,13 @@ func (t *transport) drain() {
 		t.pending = t.pending[1:]
 		t.mu.Unlock()
 		var b []byte
+		noteHang("run", r.msg, r.reply != nil)
 		if r.fn != nil {
 			r.fn()
 		} else {
 			b = t.h.call(r.msg)
 		}
+		noteHang("ran", r.msg, r.reply != nil)
 		if r.reply != nil {
 			r.reply <- b
 		}
@@ -148,6 +152,10 @@ func (t *transport) wait(done chan []byte) []byte {
 			t.h.post()
 		}
 	}()
+	since := time.Now()
+	timer := time.NewTimer(hangAfter)
+	defer timer.Stop()
+	hang, reports := timer.C, 0
 	for {
 		t.drain()
 		select {
@@ -156,6 +164,18 @@ func (t *transport) wait(done chan []byte) []byte {
 			t.drain()
 			return b
 		case <-t.kick:
+		case <-hang:
+			// Go has not answered: where it and the UI thread are (hang.go).
+			reports++
+			t.mu.Lock()
+			pending, waiting := len(t.pending), t.waiting
+			t.mu.Unlock()
+			reportHang(since, reports, pending, waiting)
+			if reports < 2 {
+				timer.Reset(2 * hangAfter)
+			} else {
+				hang = nil
+			}
 		}
 	}
 }

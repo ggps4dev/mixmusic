@@ -60,3 +60,21 @@ MYGO_CLI_BINARY=/tmp/mygo-patched/mygo bash .github/scripts/build.sh ios/arm64
 ```
 
 `.github/workflows/build-ios-ipa.yml` does both.
+
+### The second change: where a hang is
+
+Files: `mygo/internal/mobile/hang.go`, with calls of it in `transport.go` and
+`backend.go`.
+
+The first change did not end the freeze: the iPhone's reports of it (the
+system ends the app for a "scene-update watchdog transgression") show the
+main thread asleep in Go, in `transport.wait`, and every other thread of Go
+asleep too, with no processor time used. Go's main thread and the UI thread
+wait for each other, somewhere those reports cannot show, as they hold no
+goroutine.
+
+So when the UI thread has waited two seconds for Go's answer to an event,
+it writes the stack of every goroutine, and the last events and calls
+between the two threads, to `mygo-hang-<pid>-<n>.txt` in the app's `tmp` and
+`Documents` folders. The wait itself goes on as before. This is there to
+find the cause, and goes once it is found.
