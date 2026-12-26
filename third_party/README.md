@@ -3,15 +3,63 @@
 ## mygo
 
 `third_party/mygo` is [MyGo](https://github.com/egoist/mygo) at tag
-`v1.0.0-beta.15` (commit `646d637b8`), the version `go.mod` requires, with one
-change. `go.mod` replaces `github.com/egoist/mygo` with this folder, so a
-build needs no other source of MyGo.
+`v1.0.0-beta.15` (commit `646d637b8`), the version `go.mod` requires, with the
+two changes below. `go.mod` replaces `github.com/egoist/mygo` with this
+folder, so a build needs no other source of MyGo.
 
 The folders the build never reads are left out: `docs`, `docs-zh`,
 `benchmarks`, `examples`, `website` and `.github`. Every other file is the
-tag's, byte for byte, but the one below.
+tag's, byte for byte, but those the two changes name.
 
-### The change: text input on iOS
+### The fix: the UI thread and Go's main thread no longer wait for each other
+
+Files: `mygo/internal/mobile/transport.go`, `backend.go` and `textinput.go`,
+with the test `unheld_test.go`.
+
+On an iPhone, MixMusic froze in a text field, and the system ended it ten
+seconds later ("scene-update watchdog transgression", `0x8BADF00D`). Its
+reports show the main thread asleep in Go, every other thread of Go asleep
+too, and no processor time used: two threads waiting for each other.
+
+MyGo's two threads take turns. The UI thread runs the calls Go makes while
+it waits for Go's answer to an event (`transport.wait`), and Go's main
+thread answers the events (`Backend.handleAll`). One case was left out: a
+call Go's main thread itself *waits for*. The UI thread runs it, and if
+UIKit asks the text input something from within it, that question is an
+event the UI thread waits for the answer of, while the main thread, which
+alone answers, waits for the call to return.
+
+What the app wrote on the iPhone (iOS 26.6) when it met the case:
+
+- Go's main thread: `Backend.handleAll` → `textEvent` (`EventTextReplace`,
+  Return in the search field) → `surface.replace` → `surface.key` →
+  `engine.key` → the router's effect (`ui/router_stack.go`,
+  `routerStack.sync`) → `surface.SetStack` → `transport.send`, waiting for
+  the reply.
+- The UI thread: `deliver` → `transport.wait` → `transport.drain` →
+  `cHost.call` (`SetStack`: `Navigation.setStack` moves the surface's view
+  to the new screen, `Navigation.swift`) → UIKit → `unmarkText` →
+  `SurfaceWindow.edit` → `Go.answer` → `mygo_event` → `deliver`
+  (`EventTextUnmark`), which used to wait there for good.
+
+`SetStack` is what a phone's layout sends as its router moves
+(`Router.SystemStack`, which `phoneshell.go` sets), so whatever a text field
+did that moved the router froze the app.
+
+`deliver` now sees that the UI thread asks from within a call the main
+thread waits for (`transport.held`, counted in `transport.drain` for the
+requests `transport.send` marks `main`), and does not make it wait. A
+question has no answer, and the host goes by its own copy of the text and
+of the caret, as it does when Go is not running. What the user did (text
+typed, a key, the app going to the background: `lateEvent`) is kept and
+handled as soon as the main thread is free, and the host is told the state
+after it (`SetTextInput`), as of any change the content makes.
+
+Every case this changes used to end in that freeze: nothing else behaves
+differently. `TestEventWithinCallMainWaitsFor` is the case, and never ends
+without the change.
+
+### The other change: text input on iOS
 
 File: `mygo/internal/mobile/ios/Sources/MyGoHost/SurfaceWindow.swift`.
 
@@ -45,7 +93,10 @@ The change keeps these calls out of the keyboard's calls:
   since the edit was the keyboard's own (`applyTextInput(_:stale:)`). Its
   traits, its serial and whether the keyboard shows still apply.
 
-Nothing changes off iOS, nor in Go.
+This was the first change made, before the iPhone's reports told where the
+freeze was, and it did not end it: the fix above did. The build that works
+on the iPhone has both, and no build without this one was tried there, so
+it is kept, though nothing shows it is needed.
 
 ### The `mygo` command
 
@@ -60,49 +111,3 @@ MYGO_CLI_BINARY=/tmp/mygo-patched/mygo bash .github/scripts/build.sh ios/arm64
 ```
 
 `.github/workflows/build-ios-ipa.yml` does both.
-
-### The second change: where a hang is
-
-Files: `mygo/internal/mobile/hang.go`, with calls of it in `transport.go` and
-`backend.go`.
-
-The first change did not end the freeze: the iPhone's reports of it (the
-system ends the app for a "scene-update watchdog transgression") show the
-main thread asleep in Go, in `transport.wait`, and every other thread of Go
-asleep too, with no processor time used. Go's main thread and the UI thread
-wait for each other, somewhere those reports cannot show, as they hold no
-goroutine.
-
-So when the UI thread has waited two seconds for Go's answer to an event,
-it writes the stack of every goroutine, and the last events and calls
-between the two threads, to `mygo-hang-<pid>-<n>.txt` in the app's `tmp` and
-`Documents` folders. The wait itself goes on as before. This is there to
-find the cause, and goes once it is found.
-
-### The third change: the UI thread and Go's main thread no longer wait for each other
-
-Files: `mygo/internal/mobile/transport.go`, `backend.go` and `textinput.go`,
-with `unheld_test.go`.
-
-MyGo's two threads take turns: the UI thread runs the calls Go makes while
-it waits for Go's answer to an event, and Go's main thread answers the
-events. One case was left out. A call Go's main thread *waits for* (as
-`SetStack`, which moves the screens of the system's stack, or `Screen`) is
-run by the UI thread, and UIKit may ask the text input something from
-within it: where the caret is, what the text around it is, or a key the
-user typed meanwhile. That question is an event the UI thread waits for the
-answer of, and the main thread, which alone answers, waits for the call to
-return. Neither goes on: the app freezes, and the system ends it.
-
-`deliver` now sees that the UI thread asks from within such a call
-(`transport.held`), and does not make it wait. A question has no answer,
-and the host goes by its own copy of the text and of the caret, as it does
-when Go is not running. What the user did (text typed, a key, the app
-going to the background) is kept and handled as soon as the main thread is
-free, and the host is told the state after it (`SetTextInput`), as of any
-change the content makes.
-
-`TestEventWithinCallMainWaitsFor` is that case: without the change it never
-ends. The first three times the case happens in an app, it is written to
-`mygo-unheld-<pid>-<n>.txt`, next to the reports of hangs, with the call
-and the event it was.

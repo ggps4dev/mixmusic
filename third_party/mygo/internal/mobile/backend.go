@@ -258,11 +258,9 @@ func (b *Backend) handleAll() bool {
 		e := b.events[0]
 		b.events = b.events[1:]
 		b.mu.Unlock()
-		noteHang("handle", e.msg, e.done != nil)
 		b.late = e.late
 		reply := b.handle(e.msg)
 		b.late = false
-		noteHang("handled", e.msg, e.done != nil)
 		if e.done != nil {
 			e.done <- reply
 		}
@@ -346,11 +344,6 @@ func deliver(msg []byte, onUI bool) []byte {
 		}
 		early.Unlock()
 	}
-	if onUI {
-		noteHang("event", msg, wire.EventWaits(op))
-	} else {
-		noteHang("event-bg", msg, wire.EventWaits(op))
-	}
 	if op == wire.EventSecretResult {
 		// Answered where it comes, for Secrets work before Run and off
 		// the main thread, which may be waiting in the read.
@@ -366,14 +359,13 @@ func deliver(msg []byte, onUI bool) []byte {
 	}
 	if onUI && b.t != nil && b.t.held.Load() > 0 {
 		// The UI thread asks from within a call that Go's main thread waits
-		// for, as UIKit asks where the caret is while it moves the screens
-		// of a stack: the main thread answers nothing before the call
-		// returns, and the call would not return before the answer. Each
-		// would wait for the other for good. So the host has no answer, and
-		// goes by what it knows, and what the user did is handled once the
-		// main thread is free: the host hears of it as of any change.
-		noteHang("unheld", msg, true)
-		reportUnheld(msg)
+		// for, as UIKit ends what the keyboard composes (unmarkText) while
+		// SetStack moves the text input's view to another screen: the main
+		// thread answers nothing before the call returns, and the call would
+		// not return before the answer. Each would wait for the other for
+		// good. So the host has no answer, and goes by what it knows, and
+		// what the user did is handled once the main thread is free: the
+		// host hears of it as of any change.
 		if lateEvent(op) {
 			b.mu.Lock()
 			if !b.stopped {

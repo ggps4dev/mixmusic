@@ -1,9 +1,6 @@
 package mobile
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
@@ -32,17 +29,12 @@ func textReplaceEvent(text string) []byte {
 }
 
 // The UI thread may ask Go something from within a call that Go's main
-// thread waits for, as UIKit asks a text input where its caret is while a
-// call moves its view. Neither waits for the other: the UI thread has no
-// answer, the call returns, and what the user typed meanwhile is handled
-// once the main thread is free.
+// thread waits for, as UIKit ends what a keyboard composes while SetStack
+// moves the text input's view. Neither waits for the other: the UI thread
+// has no answer, the call returns, and what the user typed meanwhile is
+// handled once the main thread is free.
 func TestEventWithinCallMainWaitsFor(t *testing.T) {
 	b, h := startBackend(t)
-	dir := t.TempDir()
-	dirs := hangDirs
-	hangDirs = []string{dir}
-	unheld.Store(0)
-	defer func() { hangDirs = dirs }()
 	asked := make(chan [2][]byte, 1)
 	h.mu.Lock()
 	h.answer = func(op uint64, _ *wire.Reader) []byte {
@@ -69,14 +61,6 @@ func TestEventWithinCallMainWaitsFor(t *testing.T) {
 	}
 	if n := b.t.held.Load(); n != 0 {
 		t.Errorf("%d calls still held", n)
-	}
-	// Both are reported, with where the main thread waits.
-	reports, _ := filepath.Glob(filepath.Join(dir, "mygo-unheld-*.txt"))
-	if len(reports) != 2 {
-		t.Fatalf("%d reports, not 2: %v", len(reports), reports)
-	}
-	if text, _ := os.ReadFile(reports[0]); !strings.Contains(string(text), "transport).send") {
-		t.Errorf("the report does not show the call the main thread waits in:\n%s", text)
 	}
 
 	// Free again, the main thread answers the UI thread as before.
